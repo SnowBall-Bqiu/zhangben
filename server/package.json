@@ -2,12 +2,15 @@
   "name": "zhangben-server",
   "version": "1.0.0",
   "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
-    "better-sqlite3": "^11.6.0",
+    "better-sqlite3": "13.2.0",
     "dotenv": "^17.4.2",
     "express": "^4.22.3",
     "express-session": "^1.18.0",

@@ -1,11 +1,14 @@
 # syntax=docker/dockerfile:1
 
-FROM node:24-slim AS client-deps
+# Node 24.22+ fixes native addon cleanup hooks during garbage collection.
+ARG NODE_IMAGE=node:24.22.3-slim
+
+FROM ${NODE_IMAGE} AS client-deps
 WORKDIR /app/client
 COPY client/package*.json ./
 RUN npm ci
 
-FROM node:24-slim AS client-build
+FROM ${NODE_IMAGE} AS client-build
 WORKDIR /app
 COPY --from=client-deps /app/client/node_modules ./client/node_modules
 COPY VERSION ./VERSION
@@ -13,20 +16,18 @@ COPY client ./client
 RUN npm test --prefix client \
   && npm run build --prefix client
 
-FROM node:24-slim AS server-deps
+FROM ${NODE_IMAGE} AS server-deps
 WORKDIR /app/server
-RUN apt-get update \
-  && apt-get install -y --no-install-recommends python3 make g++ \
-  && rm -rf /var/lib/apt/lists/*
 COPY server/package*.json ./
-RUN npm ci --omit=dev \
+# better-sqlite3 v13 bundles N-API binaries; avoid npm's implicit node-gyp rebuild.
+RUN npm ci --omit=dev --ignore-scripts \
   && npm cache clean --force
 
 FROM server-deps AS server-test
 COPY server ./
 RUN npm test
 
-FROM node:24-slim AS runtime
+FROM ${NODE_IMAGE} AS runtime
 ENV NODE_ENV=production \
   HOST=0.0.0.0 \
   DATA_DIR=/app/data \

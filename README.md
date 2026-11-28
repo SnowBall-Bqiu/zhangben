@@ -97,6 +97,24 @@ API 写请求要求未压缩 JSON 和有效 CSRF 令牌，API 响应禁止缓存
 
 初始化修复不会自动删除历史账号。旧版曾在管理员改名后重建 `admin`，已有安装应在开放公网入口前核查用户表，确认没有遗留的已知密码账号。可由维护者在备份后使用只读数据库工具检查用户 ID、用户名和创建时间；若发现未知账号，先保持公网入口关闭，再核实并处理账号及会话。
 
+## SQLite 原生崩溃修复与升级
+
+若日志出现 `RemoveEnvironmentCleanupHook`、`Assertion failed: (env) != nullptr` 和 `Statement::~Statement()`，通常与旧版 Node 24 和 `better-sqlite3` 的原生对象回收路径有关。V8 在运行中回收临时 SQL Statement 时就可能触发，进程会直接中止，JavaScript 的 `try/catch` 无法拦截。Node 的[官方修复说明](https://github.com/nodejs/node/commit/abe1b673e9)解释了 GC 期间缺少当前 Context 的问题；[24.22.0 发布记录](https://nodejs.org/en/blog/release/v24.22.0)已包含对应修复。
+
+当前 Docker 构建各阶段统一使用 `node:24.22.3-slim`，后端精确锁定 `better-sqlite3@13.2.0`。`better-sqlite3` 从 [13.0.0](https://github.com/WiseLibs/better-sqlite3/releases/tag/v13.0.0) 起迁移到 N-API，避开旧的 `node::ObjectWrap` 路径；直接运行项目需要 Node 22 或更高版本，生产环境建议使用与 Docker 相同的版本。
+
+已有部署先按前文停止旧服务并备份完整数据目录，然后更新代码、重新构建并替换容器。只重启旧容器仍会使用旧运行时和依赖：
+
+```sh
+docker compose build --pull
+docker compose up -d --force-recreate --pull never
+docker compose exec zhangben node -p 'process.version + " / better-sqlite3 " + require("./server/node_modules/better-sqlite3/package.json").version'
+```
+
+最后一条应显示 `v24.22.3 / better-sqlite3 13.2.0`。使用远程发布镜像的部署也需要换成包含本次修复的新镜像；直接运行 Node 的部署需更新运行时、执行 `npm ci --prefix server --ignore-scripts` 后再启动。此次依赖升级不需要删除或重建账本数据。
+
+后端使用随 `better-sqlite3` 发布的 N-API 预编译文件，安装时加 `--ignore-scripts`，避免部分 npm 版本[忽略 `gypfile: false` 并误触发本地编译](https://github.com/npm/cli/issues/9837)。当前后端依赖均无需安装脚本；若以后加入需要安装脚本的依赖，需重新评估此选项。Docker 构建中的后端测试会验证预编译文件确实可加载并正常操作数据库。
+
 ## 验证
 
-运行 `npm test --prefix server` 和 `npm test --prefix client` 执行前后端安全回归，运行 `npm run build` 检查前端生产构建。Docker 构建同样要求两侧回归通过。测试使用内存或临时数据库，不使用现有账本。
+运行 `npm test --prefix server` 和 `npm test --prefix client` 执行前后端安全回归，运行 `npm run build` 检查前端生产构建。Docker 构建同样要求两侧回归通过。后端还在隔离子进程中检查 Statement 垃圾回收、初始化后关闭连接、会话定时清理和进程退出，避免原生崩溃被普通接口测试遗漏。测试使用内存或临时数据库，不使用现有账本。
