@@ -30,6 +30,7 @@ test('production requires explicit safe deployment settings and defaults to Secu
   const config = readSecurityConfig(productionEnv());
   assert.equal(config.secureCookie, true);
   assert.equal(config.publicOrigin, 'https://ledger.example.com');
+  assert.deepEqual(config.publicOrigins, ['https://ledger.example.com']);
   for (const overrides of [
     { SESSION_SECRET: '' }, { SESSION_SECRET: 'short-secret' },
     { SESSION_SECRET: 'a'.repeat(64) }, { SESSION_SECRET: 'change-this-session-secret-example-12345' },
@@ -47,10 +48,42 @@ test('production requires explicit safe deployment settings and defaults to Secu
   assert.throws(() => readSecurityConfig({ NODE_ENV: 'prodution' }));
 });
 
+test('production normalizes and deduplicates every configured HTTPS origin', () => {
+  const config = readSecurityConfig(productionEnv({
+    PUBLIC_ORIGIN: '  https://LEDGER.example.com:443/ , https://second.example.com , https://ledger.example.com, https://second.example.com:8443/  ',
+  }));
+  assert.deepEqual(config.publicOrigins, [
+    'https://ledger.example.com',
+    'https://second.example.com',
+    'https://second.example.com:8443',
+  ]);
+  assert.equal(config.publicOrigin, 'https://ledger.example.com');
+});
+
+test('production rejects empty or invalid entries anywhere in the origin list', () => {
+  for (const value of [
+    ',https://ledger.example.com',
+    'https://ledger.example.com,',
+    'https://ledger.example.com, ,https://second.example.com',
+    'https://ledger.example.com,,https://second.example.com',
+    'https://ledger.example.com,http://second.example.com',
+    'https://ledger.example.com,not-an-origin',
+    'https://ledger.example.com,https://second.example.com/path',
+    'https://ledger.example.com,https://user:pass@second.example.com',
+    'https://ledger.example.com,https://second.example.com/?unexpected=1',
+    'https://ledger.example.com,https://second.example.com/#fragment',
+    'http://ledger.example.com,https://second.example.com',
+  ]) {
+    assert.throws(() => readSecurityConfig(productionEnv({ PUBLIC_ORIGIN: value })), undefined, value);
+  }
+});
+
 test('local development can use loopback HTTP without production credentials', () => {
   const config = readSecurityConfig({ NODE_ENV: 'development' });
   assert.equal(config.isProduction, false);
   assert.equal(config.secureCookie, false);
+  assert.equal(config.publicOrigin, null);
+  assert.deepEqual(config.publicOrigins, []);
   assert.equal(invoke(enforcePublicAccess(config), { secure: false }).next, true);
 });
 
@@ -66,6 +99,53 @@ test('production rejects incorrect hosts, plain HTTP and cross-origin writes', (
   assert.equal(invoke(guard, { method: 'POST', headers: { ...headers, origin: 'https://ledger.example.com' } }).next, true);
   // Non-browser clients still need the normal session and CSRF checks downstream.
   assert.equal(invoke(guard, { method: 'POST', headers }).next, true);
+});
+
+test('multiple public domains allow their own writes while rejecting writes between allowed domains', () => {
+  const guard = enforcePublicAccess(readSecurityConfig(productionEnv({
+    PUBLIC_ORIGIN: 'https://ledger.example.com,https://second.example.com',
+  })));
+  for (const host of ['ledger.example.com', 'second.example.com']) {
+    assert.equal(invoke(guard, { headers: { host } }).next, true);
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      assert.equal(invoke(guard, { method, headers: { host, origin: `https://${host}` } }).next, true);
+      const otherHost = host === 'ledger.example.com' ? 'second.example.com' : 'ledger.example.com';
+      assert.equal(invoke(guard, { method, headers: { host, origin: `https://${otherHost}` } }).status, 403);
+    }
+    assert.equal(invoke(guard, { method: 'POST', headers: { host } }).next, true);
+    assert.equal(invoke(guard, { method: 'POST', headers: { host, origin: `https://${host}`, 'sec-fetch-site': 'cross-site' } }).status, 403);
+    assert.equal(invoke(guard, { headers: { host }, secure: false }).status, 426);
+  }
+});
+
+test('public host matching canonicalizes host case and default port but keeps non-default ports distinct', () => {
+  const guard = enforcePublicAccess(readSecurityConfig(productionEnv({
+    PUBLIC_ORIGIN: 'https://ledger.example.com,https://second.example.com:8443',
+  })));
+  for (const host of ['LEDGER.EXAMPLE.COM', 'ledger.example.com:443', 'LEDGER.EXAMPLE.COM:443']) {
+    assert.equal(invoke(guard, { headers: { host } }).next, true);
+    assert.equal(invoke(guard, { method: 'POST', headers: { host, origin: 'https://ledger.example.com' } }).next, true);
+  }
+  assert.equal(invoke(guard, { method: 'POST', headers: { host: 'SECOND.EXAMPLE.COM:8443', origin: 'https://second.example.com:8443' } }).next, true);
+  for (const host of ['second.example.com', 'second.example.com:443', 'second.example.com:8444', 'ledger.example.com:8443']) {
+    assert.equal(invoke(guard, { headers: { host } }).status, 421, host);
+  }
+  assert.equal(invoke(guard, { method: 'POST', headers: { host: 'second.example.com:8443', origin: 'https://second.example.com' } }).status, 403);
+});
+
+test('production rejects missing, unknown and malformed hosts before accepting a public request', () => {
+  const guard = enforcePublicAccess(readSecurityConfig(productionEnv({
+    PUBLIC_ORIGIN: 'https://ledger.example.com,https://second.example.com',
+  })));
+  for (const host of [
+    undefined, '', 'attacker.example', 'ledger.example.com.attacker.example',
+    'ledger.example.com/path', 'ledger.example.com?query', 'ledger.example.com#fragment',
+    'user@ledger.example.com', 'ledger.example.com@attacker.example',
+    'ledger.example.com:443:443', 'ledger.example.com,second.example.com',
+    ' ledger.example.com', 'ledger.example.com ',
+  ]) {
+    assert.equal(invoke(guard, { headers: { host } }).status, 421, String(host));
+  }
 });
 
 test('API responses forbid caching and HSTS is emitted only on a verified secure connection', () => {

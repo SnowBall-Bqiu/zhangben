@@ -31,7 +31,7 @@ npm run init-db
 | --- | --- |
 | `SESSION_SECRET` | 独立生成的随机密钥，至少 32 个 UTF-8 字节；不能使用示例值。可使用 `openssl rand -base64 48` 生成并填入 `.env`。 |
 | `SESSION_COOKIE_SECURE` | 必须为 `true`，会话只通过 HTTPS 使用。Compose 已固定此值。 |
-| `PUBLIC_ORIGIN` | 对外访问的 HTTPS Origin，例如 `https://ledger.example.com`，不带路径、查询参数或结尾 `/`。域名应与反向代理一致。 |
+| `PUBLIC_ORIGIN` | 一个或多个对外访问的 HTTPS Origin，多项用逗号分隔，例如 `https://ledger.example.com,https://ledger-alt.example.com`；原有单值配置仍可使用。每项必须为 HTTPS 来源，可带端口，不能含用户名、密码、路径、查询参数或片段；建议不带结尾 `/`。每个域名都必须与实际 HTTPS 反向代理配置一致。 |
 | `TRUSTED_PROXIES` | Node 实际看到的可信代理来源 IP 或 CIDR，多项用逗号分隔；按下文核实，不使用全网信任配置。 |
 | `PORT` | 宿主回环端口，默认 `3000`。容器内固定使用 `3000`；修改此项时同步修改 Nginx 的 `proxy_pass`。 |
 | `INITIAL_ADMIN_PASSWORD` | 可选，仅空用户表首次创建管理员时生效，至少 15 个 Unicode 字符且不超过 72 个 UTF-8 字节；留空生成随机密码。 |
@@ -69,6 +69,25 @@ docker inspect zhangben --format '{{json .NetworkSettings.Networks}}'
 参考 [deploy/nginx.conf.example](deploy/nginx.conf.example)。该文件需要放在 Nginx 的 `http` 配置上下文中，并将所有 `ledger.example.com`、证书路径以及后端端口改成实际配置。已有站点应合并到当前配置，避免重复的域名监听。
 
 示例将 HTTP 重定向到固定 HTTPS 域名，启用 TLS 1.2/1.3、HSTS、100 KiB 请求体上限和连接超时，并覆盖 `X-Forwarded-For`、`X-Forwarded-Proto` 等头。不要透传访客提供的转发头。请求头覆盖方式可参阅 [Nginx 官方代理模块文档](https://nginx.org/en/docs/http/ngx_http_proxy_module.html#proxy_set_header)。若 Nginx 前还有 CDN 或负载均衡，先限制和配置其可信来源，再按实际链路调整；此示例面向 Nginx 直接接收公网 HTTPS 的情况。
+
+使用多个域名时，在 `PUBLIC_ORIGIN` 中逐项填写完整来源，例如：
+
+```dotenv
+PUBLIC_ORIGIN=https://ledger.example.com,https://ledger-alt.example.com
+```
+
+程序会逐项校验，任意一项不合法都会拒绝启动。每个域名都需要正确的 DNS、覆盖该域名的有效 TLS 证书，以及指向同一账本服务的 HTTPS 反向代理。代理转发时必须保留用户当前访问的 `Host`（包括非默认端口），并覆盖 `X-Forwarded-Proto` 为实际协议；不要把所有请求的 `Host` 固定成列表中的第一个域名。若新增入口使用另一台代理，将它实际连接应用时的来源地址一并加入 `TRUSTED_PROXIES`。
+
+列表只允许这些域名分别访问应用，不允许它们相互跨来源写入。例如同时配置 A、B 两个域名后，从 A 页面向 B 的 API 发送写请求仍会被拒绝；页面应向自己当前来源的 API 写入。各域名的登录 Cookie 独立，需要分别登录。
+
+以后追加域名时，先完成该域名的 DNS、证书和代理配置，将完整 HTTPS Origin 追加到部署目录 `.env` 的 `PUBLIC_ORIGIN`，必要时更新 `TRUSTED_PROXIES`，然后校验 Compose 并重建容器以重新读取环境变量：
+
+```sh
+docker compose config --quiet
+docker compose up -d --force-recreate --no-build --pull never
+```
+
+已有镜像支持多来源配置时，此操作无需重新构建镜像；仅执行 `docker compose restart` 不会读取修改后的 `.env`。完成后分别验证每个 HTTPS 域名能正常登录和写入。
 
 仓库中的 Nginx 文件是待审阅示例，尚未在实际服务器验证。配置完成后，由服务器维护者执行 `nginx -t`，确认语法和证书文件正常后再重载 Nginx，然后启动当前构建：
 

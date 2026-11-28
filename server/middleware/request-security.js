@@ -28,11 +28,19 @@ function apiNoStore(req, res, next) {
   return next();
 }
 
-function enforcePublicAccess({ isProduction, publicOrigin }) {
-  const publicHost = publicOrigin ? new URL(publicOrigin).host : null;
+function enforcePublicAccess({ isProduction, publicOrigin, publicOrigins }) {
+  const allowedOrigins = new Set(publicOrigins || (publicOrigin ? [publicOrigin] : []));
   return function publicAccess(req, res, next) {
     if (!isProduction) return next();
-    if ((req.get('host') || '').toLowerCase() !== publicHost.toLowerCase()) {
+    let requestOrigin;
+    try {
+      const host = req.get('host') || '';
+      if (!host || /[\\\/?#@\s]/.test(host)) throw new Error('invalid host');
+      requestOrigin = new URL(`https://${host}`).origin;
+    } catch {
+      return res.status(421).json({ error: true, message: '请求的站点地址不正确' });
+    }
+    if (!allowedOrigins.has(requestOrigin)) {
       return res.status(421).json({ error: true, message: '请求的站点地址不正确' });
     }
     if (!req.secure) {
@@ -40,7 +48,8 @@ function enforcePublicAccess({ isProduction, publicOrigin }) {
     }
     if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method)) {
       const origin = req.get('origin');
-      if ((origin && origin !== publicOrigin) || req.get('sec-fetch-site') === 'cross-site') {
+      // Each hostname is a separate browser origin even when both serve this app.
+      if ((origin && origin !== requestOrigin) || req.get('sec-fetch-site') === 'cross-site') {
         return res.status(403).json({ error: true, message: '请求来源不正确' });
       }
     }

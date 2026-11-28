@@ -8,7 +8,7 @@ function readSecurityConfig(env = process.env) {
     ? isProduction : parseBoolean(env.SESSION_COOKIE_SECURE);
   const trustedProxies = env.TRUSTED_PROXIES || '';
   const proxyAddresses = trustedProxies.split(',').map(value => value.trim()).filter(Boolean);
-  let publicOrigin = null;
+  let publicOrigins = [];
 
   if (isProduction) {
     if (Buffer.byteLength(sessionSecret, 'utf8') < 32
@@ -27,17 +27,24 @@ function readSecurityConfig(env = process.env) {
       throw new Error('TRUSTED_PROXIES 包含无效的代理地址或网段');
     }
     try {
-      const url = new URL(env.PUBLIC_ORIGIN);
-      if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
-        throw new Error('invalid origin');
-      }
-      publicOrigin = url.origin;
+      const values = (env.PUBLIC_ORIGIN || '').split(',').map(value => value.trim());
+      publicOrigins = [...new Set(values.map(value => {
+        const url = new URL(value);
+        if (url.protocol !== 'https:' || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+          throw new Error('invalid origin');
+        }
+        return url.origin;
+      }))];
     } catch {
-      throw new Error('生产环境 PUBLIC_ORIGIN 必须是站点的 HTTPS 来源，例如 https://ledger.example.com');
+      throw new Error('生产环境 PUBLIC_ORIGIN 必须是一个或多个 HTTPS 来源，多个用逗号分隔，例如 https://ledger.example.com,https://ledger.example.org');
     }
   }
 
-  return { isProduction, sessionSecret, secureCookie, trustedProxies, publicOrigin };
+  return {
+    isProduction, sessionSecret, secureCookie, trustedProxies,
+    publicOrigin: publicOrigins[0] || null,
+    publicOrigins,
+  };
 }
 
 function parseBoolean(value) {
